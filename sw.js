@@ -1,6 +1,6 @@
 // Service worker för Husets effekt: cachar skalet så den installerade appen
 // startar även om nätet strular. Sidan hämtas alltid från nätet först.
-const CACHE = 'husetseffekt-v37';
+const CACHE = 'husetseffekt-v38';
 const SHELL = [
   './husetseffekt.html',
   './manifest.webmanifest',
@@ -31,9 +31,9 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;
 
-  // Priserna uppdateras av ett GitHub-arbetsflöde – hämta dem från nätet så
-  // en gammal dag inte ligger kvar i cachen.
-  if (url.pathname.endsWith('/priser.json')) {
+  // Priserna och den publicerade historiken uppdateras – hämta dem från nätet
+  // så en gammal dag inte ligger kvar i cachen.
+  if (url.pathname.endsWith('/priser.json') || url.pathname.endsWith('/historik.json')) {
     e.respondWith(fetch(req).catch(() => caches.match(req)));
     return;
   }

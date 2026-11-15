@@ -755,6 +755,34 @@
       border-top: 1px dashed var(--line);
     }
     .history-footer p { margin: 0; }
+    .history-import {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 12px;
+      margin-top: 10px;
+    }
+    .history-import button {
+      background: #1c2418;
+      color: var(--text);
+      border: 1px solid var(--line-strong);
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .history-import button:hover { border-color: var(--lime); }
+    .history-import-status { color: var(--muted); font-size: 12px; }
+    .history-import-status.bad { color: #f87171; }
+    .history-import a {
+      color: var(--muted);
+      font-size: 12px;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    .history-import a:hover { color: var(--text); }
     .foot {
       display: flex;
       flex-wrap: wrap;
@@ -1314,8 +1342,14 @@
         <div class="history-list" id="historyList"></div>
 
         <div class="history-footer">
-          <p class="hint" id="historyNote">Sparas lokalt i webbläsaren när sidan tar emot data.</p>
+          <p class="hint" id="historyNote">Fylls på från publicerad historik och live-data; sparas lokalt i webbläsaren.</p>
           <p class="hint">En rad per dygn · högst 400 dagar</p>
+        </div>
+        <div class="history-import">
+          <input id="historyFile" type="file" accept=".csv,text/csv" hidden>
+          <button type="button" id="historyImportBtn">Importera Greenely-CSV</button>
+          <span id="historyImportStatus" class="history-import-status" role="status" aria-live="polite"></span>
+          <a href="elanvandning-2026-11-15.csv" download>Ladda ner CSV</a>
         </div>
       </section>
 
@@ -1570,6 +1604,157 @@
           daily.savedAt = now;
         } catch (err) {}
         updateHistoryMeta();
+      }
+
+      // ---- import av Greenely-CSV -------------------------------------------
+      function parseEnergyCsv(text) {
+        var lines = String(text).replace(/^\uFEFF/, '').split(/\r?\n/).filter(function (line) {
+          return line.trim() !== '';
+        });
+        if (!lines.length) return [];
+
+        var sep = lines[0].split(';').length > lines[0].split(',').length ? ';' : ',';
+        var header = lines[0].split(sep).map(function (s) { return s.trim().toLowerCase(); });
+        var timeIdx = 0;
+        var kwhIdx = 1;
+        for (var h = 0; h < header.length; h++) {
+          if (/^(tid|datum|time|date)$/.test(header[h])) timeIdx = h;
+          if (header[h].indexOf('kwh') >= 0 || header[h].indexOf('elanv') >= 0) kwhIdx = h;
+        }
+
+        var days = {};
+        for (var i = 1; i < lines.length; i++) {
+          var cells = lines[i].split(sep);
+          if (cells.length <= Math.max(timeIdx, kwhIdx)) continue;
+          var m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})/.exec(cells[timeIdx].trim());
+          if (!m) continue;
+          var raw = cells[kwhIdx].trim().replace(/\s/g, '').replace(',', '.');
+          if (!raw) continue;
+          var kwh = parseFloat(raw);
+          if (!isFinite(kwh) || kwh < 0) continue;
+          if (!days[m[1]]) days[m[1]] = { d: m[1], kwh: 0 };
+          days[m[1]].kwh += kwh;
+        }
+
+        return Object.keys(days).map(function (k) { return days[k]; }).sort(function (a, b) {
+          return a.d < b.d ? -1 : (a.d > b.d ? 1 : 0);
+        });
+      }
+
+      function setHistoryImportStatus(text, isError) {
+        var el = $('historyImportStatus');
+        if (!el) return;
+        el.textContent = text;
+        el.classList.toggle('bad', !!isError);
+      }
+
+      function importEnergyCsv(file) {
+        setHistoryImportStatus('Läser ' + file.name + '…', false);
+        var reader = new FileReader();
+        reader.onload = function () {
+          try {
+            var parsed = parseEnergyCsv(reader.result);
+            if (!parsed.length) throw new Error('inga giltiga timvärden');
+
+            var nowKey = dayKey(new Date());
+            var cutoff = new Date();
+            cutoff.setHours(0, 0, 0, 0);
+            cutoff.setDate(cutoff.getDate() - (MAX_DAYS - 1));
+            var cutoffKey = dayKey(cutoff);
+            var importedDays = 0;
+            var importedKwh = 0;
+
+            for (var i = 0; i < parsed.length; i++) {
+              var row = parsed[i];
+              if (row.d < cutoffKey) continue;
+              var wh = Math.round(row.kwh * 1000);
+              if (!isFinite(wh) || wh < 0) continue;
+              var at = keyDate(row.d).getTime() + 43200000;
+              var entry = findDay(row.d);
+              if (!entry) {
+                entry = { d: row.d, wh: wh, at: at };
+                daily.entries.push(entry);
+              } else {
+                entry.wh = row.d === nowKey ? Math.max(entry.wh, wh) : wh;
+                if (!entry.at || entry.at <= 0) entry.at = at;
+              }
+              importedDays++;
+              importedKwh += wh / 1000;
+            }
+
+            if (!importedDays) throw new Error('inga dagar inom de senaste ' + MAX_DAYS + ' dygnen');
+            pruneDays();
+            daily.entries.sort(function (a, b) { return a.d < b.d ? -1 : (a.d > b.d ? 1 : 0); });
+            renderHistory();
+            saveDays(true);
+            setHistoryImportStatus('Importerade ' + importedDays + ' dagar · ' + nf1.format(importedKwh) + ' kWh', false);
+          } catch (err) {
+            setHistoryImportStatus('Kunde inte importera: ' + err.message, true);
+          }
+        };
+        reader.onerror = function () {
+          setHistoryImportStatus('Kunde inte läsa filen.', true);
+        };
+        reader.readAsText(file, 'utf-8');
+      }
+
+      function setupHistoryImport() {
+        var button = $('historyImportBtn');
+        var input = $('historyFile');
+        if (!button || !input) return;
+        button.addEventListener('click', function () { input.click(); });
+        input.addEventListener('change', function () {
+          var file = input.files && input.files[0];
+          if (file) importEnergyCsv(file);
+          input.value = '';
+        });
+      }
+
+      function loadPublicHistory() {
+        fetch('historik.json', { cache: 'no-store' })
+          .then(function (res) {
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return res.json();
+          })
+          .then(function (data) {
+            if (!data || !Array.isArray(data.days)) return;
+            var nowKey = dayKey(new Date());
+            var cutoff = new Date();
+            cutoff.setHours(0, 0, 0, 0);
+            cutoff.setDate(cutoff.getDate() - (MAX_DAYS - 1));
+            var cutoffKey = dayKey(cutoff);
+            var added = 0;
+            var updated = 0;
+
+            for (var i = 0; i < data.days.length; i++) {
+              var row = data.days[i];
+              if (!row || !/^\d{4}-\d{2}-\d{2}$/.test(String(row.d))) continue;
+              if (row.d < cutoffKey) continue;
+              var wh = row.wh != null ? Number(row.wh) : Number(row.kwh) * 1000;
+              if (!isFinite(wh) || wh < 0) continue;
+              wh = Math.round(wh);
+              var entry = findDay(row.d);
+              if (!entry) {
+                daily.entries.push({ d: row.d, wh: wh, at: keyDate(row.d).getTime() + 43200000 });
+                added++;
+              } else if (row.d !== nowKey && wh > entry.wh) {
+                entry.wh = wh;
+                updated++;
+              }
+            }
+
+            if (!added && !updated) return;
+            pruneDays();
+            daily.entries.sort(function (a, b) { return a.d < b.d ? -1 : (a.d > b.d ? 1 : 0); });
+            renderHistory();
+            saveDays(false);
+            var label = added + ' nya';
+            if (updated) label += ' · ' + updated + ' uppdaterade';
+            setHistoryImportStatus(label + ' dagar från publicerad historik', false);
+          })
+          .catch(function () {
+            // Ingen publicerad historik tillgänglig – sidan fungerar ändå.
+          });
       }
 
       function todayWh(d) {
@@ -2613,6 +2798,8 @@
       }
 
       loadDays();
+      setupHistoryImport();
+      loadPublicHistory();
       setupFee();
       renderHistory();
       renderPrice();
