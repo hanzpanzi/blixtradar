@@ -1041,7 +1041,7 @@
     }
     .ship-map .leaflet-tooltip-top:before { border-top-color: #0b0d0c; }
     .boat-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-    .boat-chip {
+    .boat-chip, .flight-chip {
       display: flex;
       flex-direction: column;
       gap: 1px;
@@ -1054,9 +1054,19 @@
       text-align: left;
       cursor: pointer;
     }
-    .boat-chip span { color: var(--muted); font: 10px/1.2 var(--mono); }
-    .boat-chip:hover { border-color: var(--line-strong); }
-    .boat-chip.is-active { border-color: var(--lime); color: var(--lime); }
+    .boat-chip span, .flight-chip span { color: var(--muted); font: 10px/1.2 var(--mono); }
+    .boat-chip:hover, .flight-chip:hover { border-color: var(--line-strong); }
+    .boat-chip.is-active, .flight-chip.is-active { border-color: var(--lime); color: var(--lime); }
+    .flight-marker { background: transparent; border: 0; }
+    .flight-marker span {
+      display: block;
+      font-size: 20px;
+      line-height: 24px;
+      text-align: center;
+      color: #7dd3fc;
+      text-shadow: 0 0 5px #000, 0 0 2px #000;
+      transform-origin: 50% 50%;
+    }
     .map-reset {
       padding: 5px 9px;
       border: 1px solid var(--line);
@@ -1399,6 +1409,23 @@
         </div>
       </section>
 
+      <section class="card map-card flight-card" aria-labelledby="flightLabel">
+        <div class="ships-head">
+          <div>
+            <p class="label">ADS-B · Gävleborg</p>
+            <h2 id="flightLabel">Flyg över Gävleborg</h2>
+          </div>
+          <span class="chip" id="flightCount">hämtar…</span>
+        </div>
+        <div class="ship-map" id="flightMap" aria-label="Karta med flygplanens positioner"></div>
+        <div class="boat-list" id="flightList"></div>
+        <div class="ships-foot">
+          <a href="https://avioadsb.org/" target="_blank" rel="noopener noreferrer">AvioADSB ↗</a>
+          <a href="https://www.flightradar24.com/60.68,17.18/7" target="_blank" rel="noopener noreferrer">Min FR24-radar T-ESSK68ADS-B ↗</a>
+          <span id="flightNote">Live ADS-B · 185 km · uppdateras var 15:e minut</span>
+        </div>
+      </section>
+
       <section class="card speakers-card" aria-labelledby="speakersLabel">
         <div class="ships-head">
           <div>
@@ -1453,11 +1480,19 @@
       var shipLayer = null;
       var radiusCircle = null;
       var markerByName = {};
+      var flightMap = null;
+      var flightLayer = null;
+      var flightMarkers = {};
+      var flightState = { ac: [], at: 0, loading: false, error: false };
+      var focusedFlight = '';
       var RADIUS_ALERT_KM = 2;
       var RADIUS_ALERT_KEY = 'husetseffekt.radius2.v2';
       var RADIUS_ALERT_MS = 600000;
       var radiusEvents = [];
       var MAP_RADIUS_KEY = 'husetseffekt.mapRadius';
+      var FLIGHT_URL = 'https://avioadsb.org/v1/point/60.736278/17.2865/100';
+      var FLIGHT_RADIUS_KM = 185;
+      var FLIGHT_REFRESH = 15 * 60 * 1000;
       var MAX_DAYS = 400;
       var HIGH_POWER_W = 2000;
 
@@ -2520,6 +2555,150 @@
         shipMap.fitBounds(radiusCircle.getBounds(), { padding: [10, 10], animate: false });
       }
 
+      function initFlightMap() {
+        var el = $('flightMap');
+        if (!el) return;
+        if (typeof L === 'undefined') {
+          el.innerHTML = '<p class="ship-empty">Kartan kunde inte laddas just nu.</p>';
+          return;
+        }
+        flightMap = L.map(el, { zoomControl: true, scrollWheelZoom: false });
+        flightMap.setView([MAP_CENTER[0], MAP_CENTER[1]], 7);
+        window.flightMap = flightMap;
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>-bidragsgivare',
+          maxZoom: 19
+        }).addTo(flightMap);
+        L.circle([MAP_CENTER[0], MAP_CENTER[1]], {
+          radius: FLIGHT_RADIUS_KM * 1000,
+          color: '#7dd3fc',
+          weight: 1,
+          opacity: .65,
+          fillColor: '#7dd3fc',
+          fillOpacity: .04,
+          interactive: false
+        }).addTo(flightMap);
+        flightLayer = L.layerGroup().addTo(flightMap);
+      }
+
+      function flightCall(aircraft) {
+        return String(aircraft.flight || aircraft.r || aircraft.hex || 'Okänt flyg').trim();
+      }
+
+      function flightAltitude(aircraft) {
+        if (aircraft.alt_baro === 'ground') return 'på marken';
+        if (typeof aircraft.alt_baro === 'number' && isFinite(aircraft.alt_baro)) {
+          return nf0.format(aircraft.alt_baro) + ' ft';
+        }
+        return 'höjd okänd';
+      }
+
+      function flightPopupHtml(aircraft) {
+        var name = flightCall(aircraft);
+        var type = aircraft.t ? aircraft.t : 'okänd typ';
+        var reg = aircraft.r ? ' · ' + aircraft.r : '';
+        var speed = typeof aircraft.gs === 'number' ? nf0.format(aircraft.gs) + ' kn' : 'fart okänd';
+        var link = 'https://www.flightradar24.com/' + encodeURIComponent(aircraft.hex || '');
+        return '<b>' + escHtml(name) + '</b><br>' +
+          escHtml(type + reg) + '<br>' +
+          escHtml(flightAltitude(aircraft)) + ' · ' + speed +
+          '<br><a href="' + link + '" target="_blank" rel="noopener noreferrer">Öppna på Flightradar24 ↗</a>';
+      }
+
+      function flightIcon(track) {
+        var degrees = Number(track);
+        if (!isFinite(degrees)) degrees = 0;
+        return L.divIcon({
+          className: 'flight-marker',
+          html: '<span style="transform:rotate(' + (degrees - 90) + 'deg)">✈</span>',
+          iconSize: [24, 24],
+          iconAnchor: [12, 12]
+        });
+      }
+
+      function renderFlights() {
+        var list = $('flightList');
+        var count = $('flightCount');
+        var aircraft = flightState.ac || [];
+        var planes = [];
+        for (var i = 0; i < aircraft.length; i++) {
+          var a = aircraft[i];
+          if (!a || typeof a.lat !== 'number' || typeof a.lon !== 'number') continue;
+          var km = distanceKm(MAP_CENTER[0], MAP_CENTER[1], a.lat, a.lon);
+          if (km > FLIGHT_RADIUS_KM) continue;
+          planes.push({ a: a, km: km });
+        }
+        planes.sort(function (x, y) { return x.km - y.km; });
+        if (count) count.textContent = planes.length + ' flyg i radien';
+        if (flightLayer) flightLayer.clearLayers();
+        flightMarkers = {};
+        if (!list) return;
+        if (!planes.length) {
+          list.innerHTML = '<p class="ship-empty">Inga flyg inom ' + FLIGHT_RADIUS_KM + ' km just nu.</p>';
+          return;
+        }
+        var html = '';
+        for (var j = 0; j < planes.length; j++) {
+          var plane = planes[j];
+          var ac = plane.a;
+          var key = String(ac.hex || flightCall(ac));
+          var name = flightCall(ac);
+          html += '<button type="button" class="flight-chip' +
+            (focusedFlight === key ? ' is-active' : '') +
+            '" data-hex="' + escHtml(key) + '" data-name="' + escHtml(name) +
+            '" title="Visa ' + escHtml(name) + ' på kartan"><b>' + escHtml(name) +
+            '</b><span>' + escHtml((ac.t || 'okänd typ') + ' · ' + flightAltitude(ac) + ' · ' + nf0.format(plane.km) + ' km') +
+            '</span></button>';
+          if (flightLayer) {
+            var marker = L.marker([ac.lat, ac.lon], { icon: flightIcon(ac.track) }).addTo(flightLayer);
+            marker.bindPopup(flightPopupHtml(ac));
+            marker.flightKey = key;
+            flightMarkers[key] = marker;
+          }
+        }
+        list.innerHTML = html;
+      }
+
+      function focusFlight(btn) {
+        var key = btn.getAttribute('data-hex');
+        var marker = flightMarkers[key];
+        focusedFlight = key;
+        var chips = document.querySelectorAll('.flight-chip');
+        for (var i = 0; i < chips.length; i++) {
+          chips[i].classList.toggle('is-active', chips[i].getAttribute('data-hex') === key);
+        }
+        if (flightMap && marker) {
+          flightMap.setView(marker.getLatLng(), 9, { animate: false });
+          marker.openPopup();
+        }
+      }
+
+      function loadFlights(force) {
+        if (flightState.loading) return;
+        if (!force && flightState.at && Date.now() - flightState.at < FLIGHT_REFRESH) return;
+        if (document.visibilityState === 'hidden') return;
+        flightState.loading = true;
+        var count = $('flightCount');
+        if (count) count.textContent = 'hämtar…';
+        return fetch(FLIGHT_URL, { cache: 'no-store' })
+          .then(function (r) {
+            if (!r.ok) throw new Error('flights ' + r.status);
+            return r.json();
+          })
+          .then(function (j) {
+            var ac = j && Array.isArray(j.ac) ? j.ac : [];
+            flightState = { ac: ac, at: Date.now(), loading: false, error: false };
+            renderFlights();
+          })
+          .catch(function () {
+            flightState.loading = false;
+            flightState.error = true;
+            var list = $('flightList');
+            if (list) list.innerHTML = '<p class="ship-empty">Kunde inte hämta flygdata just nu. <a href="https://avioadsb.org/" target="_blank" rel="noopener noreferrer">Öppna AvioADSB ↗</a></p>';
+            if (count) count.textContent = 'kunde inte hämtas';
+          });
+      }
+
       function shipMarkerUrl(vessel) {
         if (vessel.imo) return 'https://www.marinetraffic.com/en/ais/details/ships/imo:' + vessel.imo;
         if (vessel.mmsi) return 'https://www.marinetraffic.com/en/ais/details/ships/mmsi:' + vessel.mmsi;
@@ -2823,8 +3002,16 @@
           if (chip) focusBoat(chip);
         });
       }
+      var flightListEl = $('flightList');
+      if (flightListEl) {
+        flightListEl.addEventListener('click', function (e) {
+          var chip = e.target.closest ? e.target.closest('.flight-chip') : null;
+          if (chip) focusFlight(chip);
+        });
+      }
       window.addEventListener('resize', function () {
         if (shipMap) shipMap.invalidateSize();
+        if (flightMap) flightMap.invalidateSize();
       });
       var mapResetEl = $('mapReset');
       if (mapResetEl) {
@@ -2832,6 +3019,7 @@
       }
 
       initShipMap();
+      initFlightMap();
 
       // Öppna kartan med samma radie som förra besöket, 50 km om inget val sparats.
       var startKm = savedMapRadius();
@@ -2839,17 +3027,19 @@
       else setMapOverview();
 
       loadShips();
+      loadFlights();
       connect();
 
       // Gör det möjligt att kontrollera sidan lokalt utan att vänta på MQTT.
       window.render = handleData;
       window.refreshAurora = loadAurora;
       window.refreshShips = loadShips;
+      window.refreshFlights = loadFlights;
 
       window.addEventListener('pagehide', function () { saveDays(true); });
       document.addEventListener('visibilitychange', function () {
         if (document.visibilityState === 'hidden') saveDays(true);
-        else { loadAurora(); loadShips(); loadTemperature(); }
+        else { loadAurora(); loadShips(); loadFlights(); loadTemperature(); }
       });
 
       setInterval(updateLive, 5000);
@@ -2857,6 +3047,7 @@
       setInterval(function () { loadPrices(); renderPrice(); }, 30000);
       setInterval(loadAurora, AURORA_REFRESH);
       setInterval(loadShips, SHIPS_REFRESH);
+      setInterval(loadFlights, FLIGHT_REFRESH);
       setInterval(loadTemperature, TEMP_REFRESH);
     })();
   </script>
