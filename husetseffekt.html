@@ -1440,6 +1440,9 @@
 
       var MQTT_URL = 'wss://broker.emqx.io:8084/mqtt';
       var TOPIC = 'husetseffekt/hanzpanzi/7d41c9/live';
+      // Shelly 3EM publicerar direkt till MQTT-brokern (ingen dator behövs).
+      var SHELLY_TOPIC = 'shellies/shellyem3-349454756889/#';
+      var SHELLY_DAY_KEY = 'husetseffekt.shellyDayBase.v1';
       var DAYS_KEY = 'husetseffekt.days.v1';
       var FEE_KEY = 'husetseffekt.fee';
       var ENERGY_TAX_ORE = 36;
@@ -1491,6 +1494,8 @@
       var dayOnly = new Intl.DateTimeFormat('sv-SE', { day: 'numeric', month: 'short' });
 
       var latest = null;
+      var shellyState = { p: {}, v: {}, a: {}, tot: {} };
+      var shellyDayBase = null;
       var lastSeen = 0;
       var brokerState = 'connecting';
       var daily = { entries: [], savedAt: 0 };
@@ -2863,6 +2868,55 @@
         updateLive();
       }
 
+      function loadShellyDayBase() {
+        try {
+          var raw = localStorage.getItem(SHELLY_DAY_KEY);
+          if (raw) shellyDayBase = JSON.parse(raw);
+        } catch (e) {}
+      }
+
+      function saveShellyDayBase(b) {
+        try { localStorage.setItem(SHELLY_DAY_KEY, JSON.stringify(b)); } catch (e) {}
+      }
+
+      // Shelly 3EM skickar ett värde per topic, t.ex. emeter/0/power.
+      // Slår ihop de tre faserna till samma format som sidan använder.
+      function handleShellyMessage(topic, payload) {
+        var m = /^shellies\/shellyem3-[^\/]+\/emeter\/(\d)\/(power|voltage|current|total)$/.exec(topic);
+        if (!m) return;
+        var val = parseFloat(payload.toString());
+        if (!isFinite(val)) return;
+        var key = m[2] === 'power' ? 'p' : (m[2] === 'voltage' ? 'v' : (m[2] === 'current' ? 'a' : 'tot'));
+        shellyState[key][m[1]] = val;
+        if (m[2] !== 'power') return;
+
+        var w = 0, vSum = 0, vN = 0, a = 0, tot = 0, seen = false;
+        for (var k = 0; k < 3; k++) {
+          if (typeof shellyState.p[k] === 'number') { w += shellyState.p[k]; seen = true; }
+          if (typeof shellyState.v[k] === 'number') { vSum += shellyState.v[k]; vN++; }
+          if (typeof shellyState.a[k] === 'number') a += shellyState.a[k];
+          if (typeof shellyState.tot[k] === 'number') tot += shellyState.tot[k];
+        }
+        if (!seen) return;
+
+        var todayKey = dayKey(new Date());
+        if (!shellyDayBase || shellyDayBase.d !== todayKey) {
+          shellyDayBase = { d: todayKey, base: tot };
+          saveShellyDayBase(shellyDayBase);
+        }
+        var todayWh = Math.max(0, tot - num(shellyDayBase.base));
+
+        handleData({
+          w: Math.round(w * 10) / 10,
+          v: vN ? Math.round((vSum / vN) * 10) / 10 : 0,
+          a: Math.round(a * 100) / 100,
+          tot: Math.round(tot * 10) / 10,
+          today: Math.round(todayWh),
+          n: 3,
+          ok: 1
+        });
+      }
+
       function connect() {
         if (typeof mqtt === 'undefined') {
           brokerState = 'error';
@@ -2880,6 +2934,7 @@
           brokerState = 'connected';
           updateLive();
           client.subscribe(TOPIC);
+          client.subscribe(SHELLY_TOPIC);
           client.subscribe(FLIGHT_TOPIC);
         });
         client.on('reconnect', function () {
@@ -2899,13 +2954,22 @@
             handleFlightMqtt(payload);
             return;
           }
+          if (topic.indexOf('shellies/') === 0) {
+            handleShellyMessage(topic, payload);
+            return;
+          }
           try {
-            handleData(JSON.parse(payload.toString()));
+            var j = JSON.parse(payload.toString());
+            // Bryggan på datorn saknar tidsstämpel (at). Utan at kan ett gammalt
+            // retained-värde se färskt ut, så sådana meddelanden hoppas över.
+            if (typeof j.at !== 'number' || j.at < 1577836800) return;
+            handleData(j);
           } catch (e) {}
         });
       }
 
       loadDays();
+      loadShellyDayBase();
       setupHistoryImport();
       loadPublicHistory();
       setupFee();
