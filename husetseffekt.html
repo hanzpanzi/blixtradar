@@ -247,7 +247,7 @@
     }
     .cost-strip-now b {
       color: var(--amber);
-      font: 750 20px/1.15 var(--mono);
+      font: 750 28px/1.15 var(--mono);
       letter-spacing: -.03em;
       font-variant-numeric: tabular-nums;
     }
@@ -255,6 +255,11 @@
       color: var(--muted);
       font: 700 10px/1 var(--mono);
       text-transform: uppercase;
+    }
+    .cost-strip-top .cost-strip-now:first-child {
+      padding-left: 0;
+      border-left: 0;
+      text-align: left;
     }
     .cost-bar {
       display: flex;
@@ -1273,36 +1278,17 @@
       </div>
     </header>
 
-    <section class="cost-strip" aria-labelledby="costLabel">
+    <section class="cost-strip" aria-label="Just nu">
       <div class="cost-strip-top">
-        <div class="cost-strip-heading">
-          <p class="label" id="costLabel">Elkostnad · alla loggade kWh</p>
-          <h2>Totalt inkl moms</h2>
-          <p class="cost-strip-sub">Spot + energiskatt + elöverföring + abonnemang</p>
-        </div>
-        <div class="cost-strip-total">
-          <strong id="costTotal">–</strong><span class="unit">kr</span>
-          <small id="costOre">– öre</small>
+        <div class="cost-strip-now">
+          <span>Just nu pris</span>
+          <div><b id="costPerKwh">–</b><small> kr/kWh</small></div>
         </div>
         <div class="cost-strip-now">
-          <span>Just nu per kWh</span>
-          <div><b id="costPerKwh">–</b><small> kr</small></div>
+          <span>Aktuell effekt</span>
+          <div><b id="costPower">–</b><small> W</small></div>
         </div>
       </div>
-      <div class="cost-bar" aria-hidden="true">
-        <i class="spot" id="costBarSpot"></i>
-        <i class="tax" id="costBarTax"></i>
-        <i class="grid" id="costBarGrid"></i>
-        <i class="sub" id="costBarSub"></i>
-      </div>
-      <div class="cost-parts">
-        <div><span>Loggat</span><b id="costKwh">–</b><small>kWh</small></div>
-        <div><span>Spot</span><b id="costSpot">–</b><small>kr inkl moms</small></div>
-        <div><span>Energiskatt</span><b id="costTax">–</b><small>kr · 45 öre/kWh</small></div>
-        <div><span>Elöverföring</span><b id="costGrid">–</b><small>kr · 15 öre/kWh</small></div>
-        <div><span>Abonnemang</span><b id="costSub">–</b><small id="costSubUnit">429 kr/mån inkl moms</small></div>
-      </div>
-      <p class="cost-note" id="costNote">Spot ex moms · 25 % moms på spot, energiskatt och elöverföring · abonnemang 429 kr/mån inkl moms.</p>
     </section>
 
     <main>
@@ -1422,7 +1408,7 @@
         <div class="ships-foot">
           <a href="https://avioadsb.org/" target="_blank" rel="noopener noreferrer">AvioADSB ↗</a>
           <a href="https://www.flightradar24.com/60.68,17.18/7" target="_blank" rel="noopener noreferrer">Min FR24-radar T-ESSK68ADS-B ↗</a>
-          <span id="flightNote">Live ADS-B · 185 km · uppdateras var 15:e minut</span>
+          <span id="flightNote">      ESP32 · Pi + AvioADSB · 185 km · uppdateras var 2:a minut</span>
         </div>
       </section>
 
@@ -1484,13 +1470,16 @@
       var flightLayer = null;
       var flightMarkers = {};
       var flightState = { ac: [], at: 0, loading: false, error: false };
+      var flightMqttAt = 0;
       var focusedFlight = '';
       var RADIUS_ALERT_KM = 2;
       var RADIUS_ALERT_KEY = 'husetseffekt.radius2.v2';
       var RADIUS_ALERT_MS = 600000;
       var radiusEvents = [];
       var MAP_RADIUS_KEY = 'husetseffekt.mapRadius';
-      var FLIGHT_URL = 'https://avioadsb.org/v1/point/60.736278/17.2865/100';
+      var FLIGHT_PI_URL = 'pi-flights.json'; // reserv om ESP32-bron inte är igång
+      var FLIGHT_AVIO_URL = 'https://avioadsb.org/v1/point/60.736278/17.2865/100';
+      var FLIGHT_TOPIC = 'husetseffekt/hanzpanzi/7d41c9/flights';
       var FLIGHT_RADIUS_KM = 185;
       var FLIGHT_REFRESH = 15 * 60 * 1000;
       var MAX_DAYS = 400;
@@ -1969,89 +1958,19 @@
         renderCostStrip();
       }
 
-      function setCostBar(id, value, total) {
-        var el = $(id);
-        if (!el) return;
-        var pct = total > 0 && value > 0 ? Math.max(0, value / total * 100) : 0;
-        el.style.width = pct.toFixed(2) + '%';
-      }
-
       function renderCostStrip() {
-        if (!$('costTotal')) return;
+        var el = $('costPerKwh');
+        if (!el) return;
 
-        var summary = loggedSummary();
-        var kwh = summary.kwh;
-        var months = summary.months;
         var today = dayKey(new Date());
         var q = priceCache.day === today ? priceCache.q : [];
-        var todayAvg = avgPositive(q);
-        var fallbackAvg = todayAvg;
-
-        if (!(fallbackAvg > 0)) {
-          var sum = 0;
-          var count = 0;
-          var knownDays = priceCache.days || {};
-          for (var key in knownDays) {
-            if (!Object.prototype.hasOwnProperty.call(knownDays, key)) continue;
-            var avg = avgPositive(knownDays[key]);
-            if (avg > 0) { sum += avg; count++; }
-          }
-          fallbackAvg = count > 0 ? sum / count : 0;
-        }
-
-        var spotExVat = 0;
-        var missingSpot = false;
-        for (var i = 0; i < daily.entries.length; i++) {
-          var e = daily.entries[i];
-          var dayAvg = 0;
-          if (priceCache.days && Array.isArray(priceCache.days[e.d])) {
-            dayAvg = avgPositive(priceCache.days[e.d]);
-          }
-          if (!(dayAvg > 0)) dayAvg = fallbackAvg;
-          if (dayAvg > 0) spotExVat += (e.wh / 1000) * dayAvg;
-          else if (e.wh > 0) missingSpot = true;
-        }
-
-        var taxIncl = kwh * (ENERGY_TAX_ORE / 100) * VAT_RATE;
-        var gridIncl = kwh * (GRID_FEE_ORE / 100) * VAT_RATE;
-        var spotIncl = spotExVat * VAT_RATE;
-        var subIncl = months * MONTHLY_FEE_KR;
-        var total = spotIncl + taxIncl + gridIncl + subIncl;
-        var haveSpot = !missingSpot;
-
-        var now = new Date();
-        var currentSpot = num(q[currentQuarter(now)]);
-        if (!(currentSpot > 0)) currentSpot = todayAvg;
+        var currentSpot = num(q[currentQuarter(new Date())]);
+        if (!(currentSpot > 0)) currentSpot = avgPositive(q);
         var currentPerKwh = currentSpot > 0
           ? (currentSpot + ENERGY_TAX_ORE / 100 + GRID_FEE_ORE / 100) * VAT_RATE
           : 0;
 
-        $('costKwh').textContent = nf1.format(kwh);
-        $('costSpot').textContent = haveSpot ? nf2.format(spotIncl) : '–';
-        $('costTax').textContent = nf2.format(taxIncl);
-        $('costGrid').textContent = nf2.format(gridIncl);
-        $('costSub').textContent = nf2.format(subIncl);
-        $('costSubUnit').textContent = MONTHLY_FEE_KR + ' kr/mån inkl moms · ' + months + ' mån';
-        $('costPerKwh').textContent = currentPerKwh > 0 ? nf2.format(currentPerKwh) : '–';
-
-        if (haveSpot) {
-          $('costTotal').textContent = nf2.format(total);
-          $('costOre').textContent = nf0.format(Math.round(total * 100)) + ' öre';
-        } else {
-          $('costTotal').textContent = '–';
-          $('costOre').textContent = 'spotpris saknas';
-        }
-
-        setCostBar('costBarSpot', haveSpot ? spotIncl : 0, total);
-        setCostBar('costBarTax', taxIncl, total);
-        setCostBar('costBarGrid', gridIncl, total);
-        setCostBar('costBarSub', subIncl, total);
-
-        var note = 'Spot = dygnssnitt ex moms · 25 % moms på spot, energiskatt och elöverföring · abonnemang ' +
-          MONTHLY_FEE_KR + ' kr/mån inkl moms.';
-        if (months > 0) note += ' Abonnemanget är räknat för ' + months + ' kalendermånad' + (months === 1 ? '' : 'er') + '.';
-        if (!haveSpot) note += ' Spotpris saknas för en del av historiken.';
-        $('costNote').textContent = note;
+        el.textContent = currentPerKwh > 0 ? nf2.format(currentPerKwh) : '–';
       }
 
       function setupFee() {
@@ -2071,6 +1990,8 @@
       function setPower(w) {
         $('power').textContent = fmtWatts(w);
         $('powerWhen').textContent = 'kl ' + clockSec(Date.now());
+        var costPower = $('costPower');
+        if (costPower) costPower.textContent = fmtWatts(w);
         var card = document.querySelector('.power-card');
         if (card) card.classList.toggle('high', num(w) > HIGH_POWER_W);
       }
@@ -2673,26 +2594,197 @@
         }
       }
 
+      function flightNum(v) {
+        if (v === null || v === undefined || v === '') return null;
+        var n = Number(v);
+        return isFinite(n) ? n : null;
+      }
+
+      function flightHex(v) {
+        var h = String(v || '').trim().toLowerCase();
+        if (!h || h === '000000') return '';
+        return h;
+      }
+
+      function normalizePiFlights(j) {
+        var list = [];
+        if (Array.isArray(j)) list = j;
+        else if (j && Array.isArray(j.ac)) list = j.ac;
+        else if (j && Array.isArray(j.aircraft)) list = j.aircraft;
+        else if (j && Array.isArray(j.data)) list = j.data;
+        var out = [];
+        for (var i = 0; i < list.length; i++) {
+          var p = list[i];
+          if (Array.isArray(p)) {
+            var hex = flightHex(p[0]);
+            if (!hex) continue;
+            out.push({
+              hex: hex,
+              lat: flightNum(p[1]),
+              lon: flightNum(p[2]),
+              track: flightNum(p[3]),
+              alt_baro: flightNum(p[4]),
+              gs: flightNum(p[5]),
+              flight: String(p[16] || '').trim(),
+              callsign: String(p[16] || '').trim(),
+              _src: 'pi'
+            });
+          } else if (p && typeof p === 'object') {
+            var hex2 = flightHex(p.hex || p.modeS || p.mode_s);
+            if (!hex2) continue;
+            out.push({
+              hex: hex2,
+              flight: String(p.flight || p.callsign || '').trim(),
+              callsign: String(p.callsign || p.flight || '').trim(),
+              r: p.r || p.reg || '',
+              t: p.t || p.type || '',
+              lat: flightNum(p.lat),
+              lon: flightNum(p.lon),
+              track: flightNum(p.track),
+              alt_baro: p.alt_baro === 'ground' ? 'ground' : flightNum(p.alt_baro != null ? p.alt_baro : p.alt),
+              gs: flightNum(p.gs != null ? p.gs : p.gspeed),
+              _src: 'pi'
+            });
+          }
+        }
+        return out;
+      }
+
+      function normalizeAvioFlights(j) {
+        var list = j && Array.isArray(j.ac) ? j.ac : [];
+        var out = [];
+        for (var i = 0; i < list.length; i++) {
+          var p = list[i];
+          if (!p || typeof p !== 'object') continue;
+          var hex = flightHex(p.hex);
+          if (!hex) continue;
+          out.push({
+            hex: hex,
+            flight: String(p.flight || p.r || '').trim(),
+            callsign: String(p.flight || '').trim(),
+            r: p.r || '',
+            t: p.t || '',
+            lat: flightNum(p.lat),
+            lon: flightNum(p.lon),
+            track: flightNum(p.track),
+            alt_baro: p.alt_baro === 'ground' ? 'ground' : flightNum(p.alt_baro),
+            gs: flightNum(p.gs),
+            _src: 'avio'
+          });
+        }
+        return out;
+      }
+
+      function mergeFlights(pi, avio) {
+        var byKey = {};
+        var order = [];
+        function add(a) {
+          if (a.lat === null || a.lon === null) return;
+          var key = a.hex || ('cs:' + String(a.flight || '').toLowerCase());
+          if (!key || key === 'cs:') return;
+          var prev = byKey[key] || {};
+          if (!byKey[key]) order.push(key);
+          var merged = Object.assign({}, prev, a);
+          ['lat', 'lon', 'track', 'alt_baro', 'gs'].forEach(function (field) {
+            if ((merged[field] === null || merged[field] === undefined || merged[field] === '') && prev[field] != null) {
+              merged[field] = prev[field];
+            }
+          });
+          ['r', 't', 'flight', 'callsign'].forEach(function (field) {
+            if (!merged[field] && prev[field]) merged[field] = prev[field];
+          });
+          byKey[key] = merged;
+        }
+        for (var i = 0; i < avio.length; i++) add(avio[i]);
+        for (var j = 0; j < pi.length; j++) add(pi[j]);
+        return order.map(function (k) { return byKey[k]; });
+      }
+
+      function updateFlightNote(piOk, piCount, avioOk, avioCount, viaEsp) {
+        var note = $('flightNote');
+        if (!note) return;
+        var parts = [];
+        if (piOk) parts.push('Pi ' + piCount);
+        if (avioOk) parts.push('AvioADSB ' + avioCount);
+        note.textContent = (viaEsp ? 'ESP32 · ' : '') +
+          (parts.length ? parts.join(' + ') : 'Ingen källa') +
+          ' · 185 km · ' + (viaEsp ? 'ESP32 uppdaterar var 2:a minut' : 'uppdateras var 15:e minut');
+      }
+
+      function handleFlightMqtt(payload) {
+        var j;
+        try { j = JSON.parse(payload.toString()); } catch (e) { return; }
+        var at = Number(j && j.at) || 0;
+        if (at && Date.now() / 1000 - at > 1800) return;  // gammalt retained meddelande
+
+        var ac = (j && Array.isArray(j.ac)) ? normalizeAvioFlights(j) : normalizePiFlights(j);
+        flightMqttAt = Date.now();
+        flightState = { ac: ac, at: Date.now(), loading: false, error: false };
+
+        var piCount = Number(j && j.pi) || 0;
+        var avioCount = Number(j && j.avio) || 0;
+        if (!piCount && !avioCount) avioCount = ac.length;  // bakåtkompatibelt payload
+        updateFlightNote(piCount > 0, piCount, avioCount > 0, avioCount, true);
+        renderFlights();
+      }
+
       function loadFlights(force) {
         if (flightState.loading) return;
         if (!force && flightState.at && Date.now() - flightState.at < FLIGHT_REFRESH) return;
+        // ESP32-bron är förstahandskälla. HTTP används bara om den inte hörts av.
+        if (!force && flightMqttAt && Date.now() - flightMqttAt < FLIGHT_REFRESH) return;
         if (document.visibilityState === 'hidden') return;
         flightState.loading = true;
         var count = $('flightCount');
         if (count) count.textContent = 'hämtar…';
-        return fetch(FLIGHT_URL, { cache: 'no-store' })
-          .then(function (r) {
-            if (!r.ok) throw new Error('flights ' + r.status);
-            return r.json();
-          })
-          .then(function (j) {
-            var ac = j && Array.isArray(j.ac) ? j.ac : [];
-            flightState = { ac: ac, at: Date.now(), loading: false, error: false };
+
+        function fetchFlightJson(url) {
+          var timer;
+          var timeout = new Promise(function (_, reject) {
+            timer = setTimeout(function () { reject(new Error('timeout')); }, 8000);
+          });
+          return Promise.race([
+            fetch(url, { cache: 'no-store' }).then(function (r) {
+              if (!r.ok) throw new Error('flights ' + r.status);
+              return r.json();
+            }),
+            timeout
+          ]).then(function (j) {
+            clearTimeout(timer);
+            return j;
+          }, function (err) {
+            clearTimeout(timer);
+            throw err;
+          });
+        }
+
+        var piRequest = fetchFlightJson(FLIGHT_PI_URL)
+          .then(function (j) { return { ok: true, data: j }; })
+          .catch(function () { return { ok: false, data: null }; });
+        var avioRequest = fetchFlightJson(FLIGHT_AVIO_URL)
+          .then(function (j) { return { ok: true, data: j }; })
+          .catch(function () { return { ok: false, data: null }; });
+
+        return Promise.all([piRequest, avioRequest])
+          .then(function (results) {
+            var pi = results[0];
+            var avio = results[1];
+            if (!pi.ok && !avio.ok) throw new Error('båda källorna misslyckades');
+            var piFlights = pi.ok ? normalizePiFlights(pi.data) : [];
+            var avioFlights = avio.ok ? normalizeAvioFlights(avio.data) : [];
+            flightState = {
+              ac: mergeFlights(piFlights, avioFlights),
+              at: Date.now(),
+              loading: false,
+              error: false
+            };
+            updateFlightNote(pi.ok, piFlights.length, avio.ok, avioFlights.length);
             renderFlights();
           })
           .catch(function () {
             flightState.loading = false;
             flightState.error = true;
+            updateFlightNote(false, 0, false, 0);
             var list = $('flightList');
             if (list) list.innerHTML = '<p class="ship-empty">Kunde inte hämta flygdata just nu. <a href="https://avioadsb.org/" target="_blank" rel="noopener noreferrer">Öppna AvioADSB ↗</a></p>';
             if (count) count.textContent = 'kunde inte hämtas';
@@ -2956,6 +3048,7 @@
           brokerState = 'connected';
           updateLive();
           client.subscribe(TOPIC);
+          client.subscribe(FLIGHT_TOPIC);
         });
         client.on('reconnect', function () {
           brokerState = 'connecting';
@@ -2970,6 +3063,10 @@
           updateLive();
         });
         client.on('message', function (topic, payload) {
+          if (topic === FLIGHT_TOPIC) {
+            handleFlightMqtt(payload);
+            return;
+          }
           try {
             handleData(JSON.parse(payload.toString()));
           } catch (e) {}
