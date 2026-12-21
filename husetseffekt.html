@@ -1352,24 +1352,23 @@
       <section class="card ships-card" aria-labelledby="shipsLabel">
         <div class="ships-head">
           <div>
-            <p class="label">Gävle Hamn · anlöp och avgångar</p>
-            <h2 id="shipsLabel">Fartyg till och från Gävle</h2>
+            <p class="label">aprs.fi · AIS</p>
+            <h2 id="shipsLabel">Fartyg nära Gävle</h2>
           </div>
           <span class="chip" id="shipsUpdated">hämtar…</span>
         </div>
-        <div class="ship-counts" aria-live="polite" aria-label="Antal fartyg som anlänt och avgått">
-          <div class="ship-count in"><span>Anlänt</span><b id="shipCountIn">–</b></div>
-          <div class="ship-count out"><span>Avgått</span><b id="shipCountOut">–</b></div>
+        <div class="ship-counts" aria-live="polite" aria-label="Antal fartyg nära hamnen">
+          <div class="ship-count in"><span>Inom 2 km</span><b id="shipCountIn">–</b></div>
+          <div class="ship-count out"><span>Inom 50 km</span><b id="shipCountOut">–</b></div>
         </div>
         <p class="ship-alert" id="shipAlert" hidden role="status"></p>
         <div class="ship-list" id="shipList" aria-live="polite">
-          <p class="ship-empty">Hämtar fartyg från Gävle Hamn…</p>
+          <p class="ship-empty">Hämtar fartyg från aprs.fi…</p>
         </div>
         <div class="ships-foot">
-          <a href="https://gavlehamn.se/trafikinformation/#FartygHamnen" target="_blank" rel="noopener noreferrer">Alla fartyg i hamnen ↗</a>
-          <a href="https://portactivity.se/gavle/" target="_blank" rel="noopener noreferrer">Port Activity ↗</a>
+          <a href="https://aprs.fi/" target="_blank" rel="noopener noreferrer">Öppna aprs.fi ↗</a>
           <a href="https://www.vesselfinder.com/ports/SEGVX001" target="_blank" rel="noopener noreferrer">VesselFinder Gävle ↗</a>
-          <span>Källa: Gävle Hamn</span>
+          <span>Källa: aprs.fi</span>
         </div>
       </section>
 
@@ -1391,7 +1390,7 @@
         <div class="ships-foot">
           <button type="button" class="map-reset" id="mapReset" hidden>← Hela området</button>
           <span id="mapRadiusNote">50 km radie från hemmet</span>
-          <span>Källa: Gävle Hamn · AIS</span>
+          <span>Källa: aprs.fi · AIS</span>
         </div>
       </section>
 
@@ -1452,7 +1451,7 @@
       var AURORA_LON = 17.286500;
       var AURORA_MIN_PCT = 30;
       var AURORA_REFRESH = 600000;
-      var SHIPS_URL = 'https://gavlehamn.se/wp-json/wp/v2/pages?slug=trafikinformation&_fields=content.rendered';
+      var SHIPS_URL = 'fartyg.json';
       var SHIPS_REFRESH = 60000;
       var TEMP_URL = 'https://api.temperatur.nu/tnu_1.20.php?p=engesberg_norrlandet&cli=powerplant';
       var TEMP_REFRESH = 600000;
@@ -2119,62 +2118,8 @@
         });
       }
 
-      function shipDate(value) {
-        var m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(value || '');
-        if (!m) return null;
-        return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
-      }
-
-      function shipEta(value) {
-        var d = shipDate(value);
-        return d ? dayOnly.format(d) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) : 'Tid ej angiven';
-      }
-
       function shipKey(name) {
         return String(name || '').toUpperCase().replace(/[^A-Z0-9ÅÄÖ]+/g, ' ').trim();
-      }
-
-      // Gävle Hamns sida bäddar in AIS-markörerna som JSON i en script-tagg.
-      // De ger MMSI/IMO och liveposition åt fartygen i ankomstlistan.
-      function parseMarkers(html) {
-        var at = html.indexOf('const markers');
-        if (at < 0) at = html.indexOf('markers');
-        var start = at >= 0 ? html.indexOf('[', at) : -1;
-        if (start < 0) return { list: [], byName: {} };
-        var depth = 0;
-        var inString = false;
-        var escaped = false;
-        for (var p = start; p < html.length; p++) {
-          var c = html.charAt(p);
-          if (inString) {
-            if (escaped) escaped = false;
-            else if (c === '\\') escaped = true;
-            else if (c === '"') inString = false;
-            continue;
-          }
-          if (c === '"') inString = true;
-          else if (c === '[') depth++;
-          else if (c === ']') {
-            depth--;
-            if (!depth) {
-              try {
-                var list = JSON.parse(html.slice(start, p + 1));
-                var vessels = [];
-                var map = {};
-                for (var i = 0; i < list.length; i++) {
-                  var vessel = list[i] && list[i].properties;
-                  if (!vessel) continue;
-                  vessels.push(vessel);
-                  if (vessel.name) map[shipKey(vessel.name)] = vessel;
-                }
-                return { list: vessels, byName: map };
-              } catch (e) {
-                return { list: [], byName: {} };
-              }
-            }
-          }
-        }
-        return { list: [], byName: {} };
       }
 
       function distanceKm(lat1, lon1, lat2, lon2) {
@@ -2187,127 +2132,29 @@
         return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)));
       }
 
-      function shipDistanceKm(lat, lon) {
-        return distanceKm(SHIP_PORT.lat, SHIP_PORT.lon, lat, lon);
-      }
-
-      function parseShips(html, markerMap) {
-        var doc = new DOMParser().parseFromString(html, 'text/html');
-        var table = doc.querySelector('table.portcalls-table');
-        if (!table) return [];
-        var rows = table.querySelectorAll('tr.ship');
-        var ships = [];
-        var markers = markerMap || {};
-
-        for (var i = 0; i < rows.length; i++) {
-          var row = rows[i];
-          var name = ((row.querySelector('.ship-name') || {}).textContent || '').replace(/\s+/g, ' ').trim();
-          if (!name) continue;
-          var status = ((row.querySelector('.badge-status') || {}).textContent || '').replace(/\s+/g, ' ').trim();
-          var departed = /^(avgått|done)\b/i.test(status);
-          var eta = ((row.querySelector('.ship-eta') || {}).textContent || '').trim();
-          var etd = ((row.querySelector('.ship-etd') || {}).textContent || '').trim();
-          var berth = ((row.querySelector('.ship-berth') || {}).textContent || '').trim();
-          var detail = row.nextElementSibling;
-          // Textnoden klistrar ihop intilliggande divar, så taggarna byts mot
-          // mellanslag för att Fartygstyp/Flagg/Längd ska gå att läsa ut.
-          var detailText = '';
-          if (detail && detail.classList.contains('detail')) {
-            detailText = detail.innerHTML.replace(/<[^>]*>/g, ' ')
-              .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
-              .replace(/\s+/g, ' ').trim();
-          }
-          var from = '';
-          var fromMatch = detailText.match(/Ankomm(?:er|et) från (.*?) (?:Flagg:|Längd:)/i);
-          if (fromMatch) {
-            from = fromMatch[1].replace(/\s+till\s+.*$/i, '').trim();
-            if (/^till\b/i.test(from)) from = '';
-          }
-          var type = '';
-          var typeMatch = detailText.match(/Fartygstyp:\s*(.*?)(?=\s+(?:Bredd|Nettoton|Djupgående|Flagg|Längd):|$)/i);
-          if (typeMatch) type = typeMatch[1].trim();
-          var flag = '';
-          var flagMatch = detailText.match(/Flagg:\s*([A-Z]{2})\b/);
-          if (flagMatch) flag = flagMatch[1];
-          var beam = null;
-          var beamMatch = detailText.match(/Bredd:\s*([\d.,]+)\s*m/i);
-          if (beamMatch) beam = Number(beamMatch[1].replace(',', '.'));
-          if (!isFinite(beam)) beam = null;
-          var draft = null;
-          var draftMatch = detailText.match(/Djupgående:\s*([\d.,]+)\s*m/i);
-          if (draftMatch) draft = Number(draftMatch[1].replace(',', '.'));
-          if (!isFinite(draft)) draft = null;
-          var length = null;
-          var lengthMatch = detailText.match(/Längd:\s*([\d.,]+)\s*m/i);
-          if (lengthMatch) length = Number(lengthMatch[1].replace(',', '.'));
-          if (!isFinite(length)) length = null;
-          var dt = shipDate(eta);
-          var etdDate = shipDate(etd);
-          var statusClass = departed ? 'departed' : (/ankomm/i.test(status) ? 'incoming' : (/inneliggande|vid kaj|anlöpt/i.test(status) ? 'inport' : ''));
-          var live = markers[shipKey(name)] || null;
-          var km = live && typeof live.latitude === 'number' && typeof live.longitude === 'number'
-            ? shipDistanceKm(live.latitude, live.longitude) : null;
-          ships.push({
-            name: name,
-            status: departed ? 'Avgått' : status,
-            statusClass: statusClass,
-            departed: departed,
-            etdLabel: shipEta(etd),
-            etdTs: etdDate ? etdDate.getTime() : 0,
-            eta: eta,
-            etaLabel: shipEta(eta),
-            berth: berth,
-            from: from,
-            type: type,
-            flag: flag,
-            length: length,
-            beam: beam != null ? beam : (live && typeof live.beam === 'number' ? live.beam : null),
-            draft: draft != null ? draft : (live && typeof live.draft === 'number' ? live.draft : null),
-            mmsi: (live && live.mmsi) || null,
-            imo: (live && live.imo) || null,
-            km: km,
-            speed: live && typeof live.speed_knots === 'number' ? live.speed_knots : null,
-            ts: dt ? dt.getTime() : 0
-          });
-        }
-
-        ships.sort(function (a, b) {
-          if (a.departed !== b.departed) return a.departed ? 1 : -1;
-          if (a.departed) return (b.etdTs || 0) - (a.etdTs || 0);
-          if (a.ts && b.ts) return a.ts - b.ts;
-          if (a.ts) return -1;
-          if (b.ts) return 1;
-          return 0;
-        });
-        return ships;
-      }
-
       function shipRowHtml(s) {
         var meta = [];
-        if (!s.departed) {
-          if (s.statusClass === 'incoming' && s.km != null) meta.push(nf1.format(s.km) + ' km ut');
-          if (s.from) meta.push('från ' + s.from);
-        }
-        if (s.type) meta.push(s.type);
-        if (s.flag) meta.push(s.flag);
+        if (s.vessel_type_name) meta.push(s.vessel_type_name);
+        if (typeof s.km === 'number') meta.push(nf1.format(s.km) + ' km');
         var specs = [];
+        if (s.loa != null) specs.push(Math.round(s.loa) + ' m lång');
         if (s.beam != null) specs.push(Math.round(s.beam) + ' m bred');
         if (s.draft != null) specs.push(nf1.format(s.draft) + ' m djup');
-        if (s.speed != null) specs.push(nf1.format(s.speed) + ' kn');
-        // Livepositionen finns bara för fartyg som Gävle Hamn har AIS på;
-        // övriga får en namnsökning i stället.
-        var url = s.imo ? 'https://www.marinetraffic.com/en/ais/details/ships/imo:' + s.imo :
-          (s.mmsi ? 'https://www.marinetraffic.com/en/ais/details/ships/mmsi:' + s.mmsi :
-            'https://www.vesselfinder.com/vessels?name=' + encodeURIComponent(s.name));
-        var title = (s.imo || s.mmsi) ? 'Visa ' + escHtml(s.name) + ' på kartan' :
-          'Sök ' + escHtml(s.name) + ' på VesselFinder';
-        var when = s.departed ? (s.etdLabel || 'Tid ej angiven') : s.etaLabel;
+        if (s.speed_knots != null) specs.push(nf1.format(s.speed_knots) + ' kn');
+        if (s.course_over_ground_degrees != null && s.speed_knots > 0) specs.push(Math.round(s.course_over_ground_degrees) + '°');
+        var url = s.mmsi ? 'https://aprs.fi/?call=' + encodeURIComponent(s.mmsi) :
+          'https://aprs.fi/?call=' + encodeURIComponent(s.name);
+        var title = 'Visa ' + escHtml(s.name) + ' på aprs.fi';
+        var inPort = typeof s.km === 'number' && s.km <= 2;
+        var statusClass = inPort ? 'inport' : 'incoming';
+        var status = inPort ? 'I hamn' : 'Nära';
+        var when = s.speed_knots != null ? nf1.format(s.speed_knots) + ' kn' : '–';
         return '<a class="ship-row" href="' + url + '" target="_blank" rel="noopener noreferrer" title="' + title + '">' +
           '<span class="ship-main"><span class="ship-name">' + escHtml(s.name) + ' <span class="ship-arrow" aria-hidden="true">↗</span></span>' +
-          '<span class="ship-from">' + escHtml(meta.join(' · ') || 'Gävle Hamn') + '</span>' +
+          '<span class="ship-from">' + escHtml(meta.join(' · ') || 'aprs.fi') + '</span>' +
           (specs.length ? '<span class="ship-spec">' + escHtml(specs.join(' · ')) + '</span>' : '') + '</span>' +
-          '<span class="ship-when"><b>' + escHtml(when) + '</b><small>' + escHtml(s.berth || 'Kaj ej angiven') + '</small></span>' +
-          '<span class="ship-status ' + s.statusClass + '">' + escHtml(s.status || (s.departed ? 'Avgått' : 'Ankommande')) + '</span>' +
+          '<span class="ship-when"><b>' + escHtml(when) + '</b><small>' + escHtml(s.mmsi || s.imo || '–') + '</small></span>' +
+          '<span class="ship-status ' + statusClass + '">' + escHtml(status) + '</span>' +
           '</a>';
       }
 
@@ -2403,46 +2250,34 @@
         var list = $('shipList');
         var updated = $('shipsUpdated');
         if (!list || !updated) return;
-        var incoming = [];
-        var outgoing = [];
-        var arrivedCount = 0;
-        var departedCount = 0;
-        for (var i = 0; i < shipState.ships.length; i++) {
-          var ship = shipState.ships[i];
-          if (ship.departed) {
-            outgoing.push(ship);
-            arrivedCount++;
-            departedCount++;
-          } else {
-            incoming.push(ship);
-            if (ship.statusClass === 'inport') arrivedCount++;
-          }
+        var vessels = shipState.markers || [];
+        var near2 = 0;
+        var near50 = 0;
+        for (var i = 0; i < vessels.length; i++) {
+          if (typeof vessels[i].km !== 'number') continue;
+          if (vessels[i].km <= 2) near2++;
+          if (vessels[i].km <= 50) near50++;
         }
         var countIn = $('shipCountIn');
         var countOut = $('shipCountOut');
         if (countIn && countOut) {
-          var hasData = shipState.ships.length > 0 || (shipState.at && !shipState.error);
-          countIn.textContent = hasData ? String(arrivedCount) : '–';
-          countOut.textContent = hasData ? String(departedCount) : '–';
+          var hasData = vessels.length > 0 || (shipState.at && !shipState.error);
+          countIn.textContent = hasData ? String(near2) : '–';
+          countOut.textContent = hasData ? String(near50) : '–';
         }
-        // Visa alla anlöp och avgångar så att ingen försvinner ur listan.
-        var shown = incoming;
-        var left = outgoing;
         var scrollTop = list.scrollTop;
 
-        if (!shown.length && !left.length) {
-          var message = shipState.loading ? 'Hämtar fartyg från Gävle Hamn…' :
+        if (!vessels.length) {
+          var message = shipState.loading ? 'Hämtar fartyg från aprs.fi…' :
             (shipState.error ? 'Kunde inte hämta fartygslistan just nu.' : 'Inga fartyg i listan just nu.');
           list.innerHTML = '<p class="ship-empty">' + message +
-            ' <a href="https://gavlehamn.se/trafikinformation/#FartygHamnen" target="_blank" rel="noopener noreferrer">Öppna Gävle Hamn ↗</a></p>';
+            ' <a href="https://aprs.fi/" target="_blank" rel="noopener noreferrer">Öppna aprs.fi ↗</a></p>';
         } else {
           var html = '';
-          for (var j = 0; j < shown.length; j++) html += shipRowHtml(shown[j]);
-          if (left.length) {
-            html += '<p class="ship-group">Senast avgångna</p>';
-            for (var k = 0; k < left.length; k++) html += shipRowHtml(left[k]);
+          for (var j = 0; j < vessels.length; j++) {
+            if (typeof vessels[j].km === 'number' && vessels[j].km <= 50) html += shipRowHtml(vessels[j]);
           }
-          list.innerHTML = html;
+          list.innerHTML = html || '<p class="ship-empty">Inga fartyg inom 50 km just nu.</p>';
         }
 
         list.scrollTop = scrollTop;
@@ -2792,9 +2627,8 @@
       }
 
       function shipMarkerUrl(vessel) {
-        if (vessel.imo) return 'https://www.marinetraffic.com/en/ais/details/ships/imo:' + vessel.imo;
-        if (vessel.mmsi) return 'https://www.marinetraffic.com/en/ais/details/ships/mmsi:' + vessel.mmsi;
-        return 'https://www.vesselfinder.com/vessels?name=' + encodeURIComponent(vessel.name || '');
+        if (vessel.mmsi) return 'https://aprs.fi/?call=' + encodeURIComponent(vessel.mmsi);
+        return 'https://aprs.fi/?call=' + encodeURIComponent(vessel.name || '');
       }
 
       function shipPopupHtml(vessel, km) {
@@ -3000,10 +2834,8 @@
             return r.json();
           })
           .then(function (j) {
-            var page = Array.isArray(j) ? j[0] : j;
-            var html = page && page.content && page.content.rendered || '';
-            var markers = parseMarkers(html);
-            shipState = { ships: parseShips(html, markers.byName), markers: markers.list, at: Date.now(), loading: false, error: false };
+            var vessels = j && Array.isArray(j.vessels) ? j.vessels : [];
+            shipState = { ships: vessels, markers: vessels, at: Date.now(), loading: false, error: false };
             updateRadiusAlert();
             renderShips();
             renderShipMap();

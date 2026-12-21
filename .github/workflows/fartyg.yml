@@ -1,0 +1,43 @@
+name: Fartyg från aprs.fi
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tools/update-ships.mjs'
+      - 'tools/aprs-ships.mjs'
+      - 'tools/aprs-vessels.json'
+      - '.github/workflows/fartyg.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fartyg-aprs
+  cancel-in-progress: true
+
+jobs:
+  uppdatera:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Hämta fartygens positioner från aprs.fi
+        env:
+          APRSFI_API_KEY: ${{ secrets.APRSFI_API_KEY }}
+        run: node tools/update-ships.mjs
+      - name: Committa när fartygslistan ändrats
+        run: |
+          if git diff --quiet -- fartyg.json; then
+            echo "Fartygslistan är oförändrad."
+            exit 0
+          fi
+          git config user.name "aprs-fartyg"
+          git config user.email "actions@users.noreply.github.com"
+          git add fartyg.json
+          git commit -m "Uppdatera fartygens positioner från aprs.fi"
+          git push
