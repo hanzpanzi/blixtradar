@@ -1438,7 +1438,13 @@
     (function () {
       'use strict';
 
-      var MQTT_URL = 'wss://broker.emqx.io:8084/mqtt';
+      // Egen MQTT-broker (Mosquitto på Raspberry Pi). Sidan använder ett
+      // läs-konto som bara får läsa Shelly 3EM:s mätvärden – inget konto kan
+      // skriva fejkvärden. Är MQTT_URL tom används den publika reserven nedan.
+      var MQTT_URL = '';
+      var MQTT_USER = 'lasare';
+      var MQTT_PASS = '';
+      var PUBLIC_MQTT_URL = 'wss://broker.emqx.io:8084/mqtt';
       var TOPIC = 'husetseffekt/hanzpanzi/7d41c9/live';
       // Shelly 3EM publicerar direkt till MQTT-brokern (ingen dator behövs).
       var SHELLY_TOPIC = 'shellies/shellyem3-349454756889/#';
@@ -2924,7 +2930,58 @@
           return;
         }
 
-        var client = mqtt.connect(MQTT_URL, {
+        // Flygdata ligger kvar på den publika brokern (öppen data).
+        function connectPublicFlights() {
+          var pub = mqtt.connect(PUBLIC_MQTT_URL, {
+            clientId: 'husetseffekt-web-' + Math.random().toString(16).slice(2, 10),
+            reconnectPeriod: 5000,
+            connectTimeout: 10000
+          });
+          pub.on('connect', function () {
+            pub.subscribe(FLIGHT_TOPIC);
+          });
+          pub.on('message', function (topic, payload) {
+            if (topic === FLIGHT_TOPIC) handleFlightMqtt(payload);
+          });
+        }
+
+        if (MQTT_URL) {
+          // Egen broker: bara Shelly 3EM:s mätvärden, med läs-konto.
+          var priv = mqtt.connect(MQTT_URL, {
+            clientId: 'husetseffekt-web-' + Math.random().toString(16).slice(2, 10),
+            username: MQTT_USER,
+            password: MQTT_PASS,
+            reconnectPeriod: 5000,
+            connectTimeout: 10000
+          });
+          priv.on('connect', function () {
+            brokerState = 'connected';
+            updateLive();
+            priv.subscribe(SHELLY_TOPIC);
+          });
+          priv.on('reconnect', function () {
+            brokerState = 'connecting';
+            updateLive();
+          });
+          priv.on('close', function () {
+            brokerState = 'connecting';
+            updateLive();
+          });
+          priv.on('error', function () {
+            brokerState = 'error';
+            updateLive();
+          });
+          priv.on('message', function (topic, payload) {
+            if (topic.indexOf('shellies/') === 0) {
+              handleShellyMessage(topic, payload);
+            }
+          });
+          connectPublicFlights();
+          return;
+        }
+
+        // Reserv medan den egna brokern inte är ifylld.
+        var client = mqtt.connect(PUBLIC_MQTT_URL, {
           clientId: 'husetseffekt-web-' + Math.random().toString(16).slice(2, 10),
           reconnectPeriod: 5000,
           connectTimeout: 10000
