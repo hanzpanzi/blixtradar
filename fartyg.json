@@ -1,7 +1,7 @@
 {
   "source": "aprs.fi",
   "sourceUrl": "https://aprs.fi/",
-  "updatedAt": "2026-12-30T09:58:00.946Z",
+  "updatedAt": "2026-12-30T17:36:15.825Z",
   "vessels": [
     {
       "name": "KWINTEBANK",
@@ -163,29 +163,6 @@
       "srccall": "LALS5",
       "path": "SM3WEO",
       "km": 6.6
-    },
-    {
-      "name": "SVENDBORG",
-      "latitude": 60.7192,
-      "longitude": 17.425014,
-      "speed_knots": 9.7,
-      "course_over_ground_degrees": 116,
-      "heading": 116,
-      "location_timestamp": "2026-12-29T16:01:51.000Z",
-      "loa": 158,
-      "beam": 24,
-      "draft": 8.7,
-      "draught": 8.7,
-      "imo": "454230",
-      "mmsi": "255805594",
-      "vesselclass": 71,
-      "navstat": 0,
-      "vessel_type_name": "Lastfartyg",
-      "flag": "",
-      "comment": "DE CKL",
-      "srccall": "CQHS",
-      "path": "SM3WEO",
-      "km": 7.8
     }
   ]
 }
